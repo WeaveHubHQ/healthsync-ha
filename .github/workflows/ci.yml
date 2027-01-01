@@ -43,6 +43,3 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # The repository has no license file and no GitHub topics yet. Remove each
-          # word here once it does.
-          ignore: license topics
