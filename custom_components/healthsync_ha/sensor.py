@@ -1,53 +1,49 @@
-"""Sensor platform for Apple HealthKit Bridge."""
+"""Sensor platform for PocketSync."""
 
 from __future__ import annotations
 
-import logging
-from datetime import datetime, timezone
+import math
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    DEVICE_CLASS_UNITS,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity_registry import (
-    async_entries_for_config_entry,
-    async_get as async_get_entity_registry,
-)
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
+from . import PocketSyncConfigEntry
 from .const import (
-    CONF_WEBHOOK_ID,
     DEFAULT_METRIC_UNITS,
     DOMAIN,
     signal_metric_update,
     signal_new_metric,
 )
+from .metrics import base_metric, convert, device_class, preferred_unit, state_class
+from .timestamps import parse_timestamp
 from .webhook import AppleHealthManager, MetricState
-
-_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities,
+    entry: PocketSyncConfigEntry,
+    async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up sensors for a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    manager: AppleHealthManager = data["manager"]
+    manager = entry.runtime_data
 
-    entity_registry = async_get_entity_registry(hass)
+    entity_registry = er.async_get(hass)
     known_metrics = set(manager.metrics)
     prefix = f"{entry.entry_id}_"
-    for er_entry in async_entries_for_config_entry(
-        entity_registry, entry.entry_id
-    ):
+    for er_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
         if er_entry.domain != "sensor":
             continue
         unique_id = er_entry.unique_id or ""
@@ -55,11 +51,23 @@ async def async_setup_entry(
             metric = unique_id[len(prefix) :]
             if metric:
                 known_metrics.add(metric)
+                # Home Assistant keeps the unit it suggested when it first saw the
+                # entity. Without this a changed unit option would not show. A unit
+                # the user set on the entity itself is stored apart and still wins.
+                unit = preferred_unit(metric, manager.options)
+                suggested = er_entry.options.get("sensor.private", {})
+                if (
+                    unit
+                    and device_class(metric)
+                    and suggested.get("suggested_unit_of_measurement") != unit
+                ):
+                    entity_registry.async_update_entity_options(
+                        er_entry.entity_id,
+                        "sensor.private",
+                        {"suggested_unit_of_measurement": unit},
+                    )
 
-    entities = [
-        AppleHealthMetricSensor(entry, manager, metric)
-        for metric in sorted(known_metrics)
-    ]
+    entities = [AppleHealthMetricSensor(entry, manager, metric) for metric in sorted(known_metrics)]
     async_add_entities(entities)
 
     added_metrics = set(known_metrics)
@@ -71,19 +79,18 @@ async def async_setup_entry(
         added_metrics.add(metric)
         async_add_entities([AppleHealthMetricSensor(entry, manager, metric)])
 
-    manager_unsub = async_dispatcher_connect(
-        hass, signal_new_metric(entry.entry_id), _add_metric
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, signal_new_metric(entry.entry_id), _add_metric)
     )
-    data["manager_unsub"] = manager_unsub
 
 
 class AppleHealthMetricSensor(SensorEntity, RestoreEntity):
-    """A sensor representing a single HealthKit metric."""
+    """A sensor representing a single health metric."""
 
     _attr_should_poll = False
 
     def __init__(
-        self, entry: ConfigEntry, manager: AppleHealthManager, metric: str
+        self, entry: PocketSyncConfigEntry, manager: AppleHealthManager, metric: str
     ) -> None:
         self.entry = entry
         self.manager = manager
@@ -91,63 +98,60 @@ class AppleHealthMetricSensor(SensorEntity, RestoreEntity):
         self._attr_unique_id = f"{entry.entry_id}_{metric}"
         friendly_metric = metric.replace("_", " ").title()
         self._attr_name = f"{entry.title} {friendly_metric}"
-        self._unit = DEFAULT_METRIC_UNITS.get(metric, None)
-        self._unsub = None
-        self._restored_state: MetricState | None = None
+        self._unit = preferred_unit(metric, manager.options) or DEFAULT_METRIC_UNITS.get(metric)
+        self._attr_state_class = state_class(metric)
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="WeaveHub",
+            model="PocketSync",
+            sw_version=None,  # clears the made-up version older releases stored
+        )
 
     async def async_added_to_hass(self) -> None:
         """Register dispatcher callbacks."""
         # Listen for metric-specific updates (more efficient than global signal)
-        self._unsub = async_dispatcher_connect(
-            self.hass,
-            signal_metric_update(self.entry.entry_id, self.metric),
-            self._handle_update,
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                signal_metric_update(self.entry.entry_id, self.metric),
+                self.async_write_ha_state,
+            )
         )
-        _LOGGER.debug("Sensor added: %s (%s)", self.metric, self.unique_id)
 
         # Restore last known state so HA doesn't show "unknown" after restarts/idle.
-        last_state = await self.async_get_last_state()
-        if last_state and last_state.state not in ("unknown", "unavailable"):
-            try:
-                value: Any = float(last_state.state)
-            except (TypeError, ValueError):
-                value = last_state.state
-            unit = (
-                last_state.attributes.get("unit_of_measurement")
-                or last_state.attributes.get("unit")
-                or self._unit
-            )
-            ts_attr = last_state.attributes.get("last_updated")
-            try:
-                ts = datetime.fromisoformat(ts_attr) if ts_attr else datetime.now(timezone.utc)
-            except Exception:
-                ts = datetime.now(timezone.utc)
-            device = last_state.attributes.get("source_device")
-            self._restored_state = MetricState(
-                value=value, unit=unit or "", last_updated=ts, source_device=device
-            )
-            if (
-                self._restored_state
-                and isinstance(self._restored_state.value, (int, float))
-                and not self._restored_state.samples
-            ):
-                self._restored_state.samples.append(
-                    float(self._restored_state.value)
-                )
+        restored = await self._async_restored_state()
+        current = self._state
+        # A batch can arrive before this runs, and can hold older samples.
+        if restored and (current is None or restored.last_updated > current.last_updated):
+            self.manager.metrics[self.metric] = restored
 
-        if (
-            self._restored_state
-            and self.metric not in self.manager.metrics
-        ):
-            self.manager.metrics[self.metric] = self._restored_state
-
-        # Publish the initial state so the first sample is visible immediately.
-        self.async_write_ha_state()
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Clean up listeners."""
-        if self._unsub:
-            self._unsub()
+    async def _async_restored_state(self) -> MetricState | None:
+        """Return the state from before the restart, in the units chosen now."""
+        if (last_state := await self.async_get_last_state()) is None:
+            return None
+        try:
+            value = float(last_state.state)
+        except ValueError:  # unknown, unavailable
+            return None
+        if not math.isfinite(value):
+            return None
+        attributes = last_state.attributes
+        value, unit = convert(
+            self.metric,
+            value,
+            attributes.get("unit_of_measurement") or self._unit or "",
+            self.manager.options,
+        )
+        now = dt_util.utcnow()
+        restored = MetricState(
+            value=value,
+            unit=unit,
+            last_updated=min(parse_timestamp(attributes.get("last_updated")) or now, now),
+            source_device=attributes.get("source_device"),
+        )
+        restored.samples.append(value)
+        return restored
 
     @property
     def available(self) -> bool:
@@ -171,57 +175,23 @@ class AppleHealthMetricSensor(SensorEntity, RestoreEntity):
 
     @property
     def device_class(self) -> SensorDeviceClass | None:
-        """Return the device class for this sensor."""
-        # Only use device classes that exist in Home Assistant
-        device_class_map = {
-            "basal_body_temperature": SensorDeviceClass.TEMPERATURE,
-            "weight": SensorDeviceClass.WEIGHT,
-            "lean_body_mass": SensorDeviceClass.WEIGHT,
-            "distance_walking_running": SensorDeviceClass.DISTANCE,
-            "distance_cycling": SensorDeviceClass.DISTANCE,
-        }
-        return device_class_map.get(self.metric)
+        """Return the device class, if the unit that was sent allows it."""
+        wanted = device_class(self.metric)
+        if wanted and self.native_unit_of_measurement not in DEVICE_CLASS_UNITS[wanted]:
+            return None
+        return wanted
 
     @property
-    def state_class(self) -> SensorStateClass | None:
-        """Return the state class for this sensor."""
-        # Most health metrics are measurements
-        if self.metric in (
-            "heart_rate",
-            "resting_heart_rate",
-            "heart_rate_variability_sdnn",
-            "respiratory_rate",
-            "vo2_max",
-            "blood_glucose",
-            "weight",
-            "oxygen_saturation",
-            "body_fat_percentage",
-            "lean_body_mass",
-            "bmi",
-            "basal_body_temperature",
-            "environmental_sound_exposure",
-            "blood_pressure_systolic",
-            "blood_pressure_diastolic",
-            "active_energy_burned",
-            "basal_energy_burned",
-        ):
-            return SensorStateClass.MEASUREMENT
+    def suggested_unit_of_measurement(self) -> str | None:
+        """Keep the unit from the options instead of Home Assistant's unit system."""
+        return self.native_unit_of_measurement if self.device_class else None
 
-        # Metrics like steps/distance can reset (per-day buckets in HealthKit), so
-        # report them as measurements to avoid HA's total_increasing monotonicity errors.
-        if self.metric in (
-            "steps",
-            "distance_walking_running",
-            "distance_cycling",
-            "flights_climbed",
-            "hydration",
-        ):
-            return SensorStateClass.MEASUREMENT
-
-        if self.metric.startswith("workout_"):
-            return SensorStateClass.MEASUREMENT
-
-        return None
+    @property
+    def last_reset(self) -> datetime | None:
+        """Return the local midnight a daily total started from."""
+        if self.state_class != SensorStateClass.TOTAL or (state := self._state) is None:
+            return None
+        return dt_util.start_of_local_day(dt_util.as_local(state.last_updated))
 
     @property
     def icon(self) -> str | None:
@@ -255,20 +225,22 @@ class AppleHealthMetricSensor(SensorEntity, RestoreEntity):
     @property
     def suggested_display_precision(self) -> int | None:
         """Return the suggested display precision for this sensor."""
+        metric = base_metric(self.metric)
         # No decimals for counts
-        if self.metric in ("steps", "flights_climbed"):
+        if metric in ("steps", "flights_climbed"):
             return 0
         # One decimal for most measurements
-        if self.metric in (
+        if metric in (
             "heart_rate",
             "resting_heart_rate",
             "weight",
             "bmi",
             "basal_body_temperature",
+            "body_temperature",
         ):
             return 1
         # Two decimals for precise measurements
-        if self.metric in (
+        if metric in (
             "distance_walking_running",
             "distance_cycling",
             "body_fat_percentage",
@@ -277,28 +249,5 @@ class AppleHealthMetricSensor(SensorEntity, RestoreEntity):
         return None
 
     @property
-    def device_info(self) -> DeviceInfo:
-        """Return device information to link sensors together."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, self.entry.entry_id)},
-            name=self.entry.title,
-            manufacturer="HealthSync",
-            model="iOS App",
-            sw_version="1.0",
-        )
-
-    @property
     def _state(self) -> MetricState | None:
-        return self.manager.metrics.get(self.metric) or self._restored_state
-
-    @callback
-    def _handle_update(self) -> None:
-        """Handle metric update signal (metric-specific, no filtering needed)."""
-        _LOGGER.debug(
-            "Writing state metric=%s value=%s unit=%s ts=%s",
-            self.metric,
-            getattr(self._state, "value", None),
-            getattr(self._state, "unit", None),
-            getattr(self._state, "last_updated", None),
-        )
-        self.async_write_ha_state()
+        return self.manager.metrics.get(self.metric)

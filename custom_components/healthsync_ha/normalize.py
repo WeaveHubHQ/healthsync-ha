@@ -1,9 +1,11 @@
-"""Translate the HealthSync iOS app payload format ({"samples":[...]}) to the flat format used by the integration."""
+"""Translate the {"samples":[...]} payload to the flat format the integration uses."""
+
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import Any
+
+from .timestamps import parse_timestamp
 
 # Cumulative metrics: only daily_total samples are meaningful (others are partial intervals)
 CUMULATIVE = {
@@ -24,21 +26,23 @@ DIRECT = {
     "weight": "weight",
     "vo2Max": "vo2_max",
 }
-UNIT_FIX = {"count/min": "bpm"}
-SLEEP_STAGE = {"asleepCore": "core", "asleepDeep": "deep", "asleepREM": "rem", "asleepUnspecified": "asleep", "inBed": "in_bed", "awake": "awake", "asleep": "asleep"}
-WORKOUT_TYPE = {"functionalStrengthTraining": "functional_strength",
-                "traditionalStrengthTraining": "strength_training"}
+SLEEP_STAGE = {
+    "asleepCore": "core",
+    "asleepDeep": "deep",
+    "asleepREM": "rem",
+    "asleepUnspecified": "asleep",
+    "inBed": "in_bed",
+    "awake": "awake",
+    "asleep": "asleep",
+}
+WORKOUT_TYPE = {
+    "functionalStrengthTraining": "functional_strength",
+    "traditionalStrengthTraining": "strength_training",
+}
 
 
 def _snake(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
-
-
-def _parse(ts: Any):
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def normalize_sample(s: dict[str, Any]) -> list[dict[str, Any]]:
@@ -59,30 +63,33 @@ def normalize_sample(s: dict[str, Any]) -> list[dict[str, Any]]:
         return d
 
     if metric == "workouts":
-        wt = s.get("workout_type") or "workout"
+        wt = s.get("workout_type")
+        if not isinstance(wt, str) or not wt:
+            wt = "workout"
         t = WORKOUT_TYPE.get(wt) or _snake(wt)
         res = []
         if isinstance(value, (int, float)):
             res.append(out(f"workout_energy_{t}", value, "kcal"))
-        a, b = _parse(s.get("start_date")), _parse(s.get("end_date"))
+        a, b = parse_timestamp(s.get("start_date")), parse_timestamp(s.get("end_date"))
         if a and b:
             res.append(out(f"workout_duration_{t}", (b - a).total_seconds(), "s"))
         return res
 
     if metric == "sleep":
         stage = s.get("sleep_stage")
-        name = "sleep_asleep" if not stage else "sleep_" + SLEEP_STAGE.get(stage, _snake(stage))
+        if isinstance(stage, str) and stage:
+            name = "sleep_" + SLEEP_STAGE.get(stage, _snake(stage))
+        else:
+            name = "sleep_unknown" if stage else "sleep_asleep"
         return [out(name, value, unit or "min")]
 
     if metric in CUMULATIVE:
         if not s.get("daily_total"):
             return []
-        if metric == "distanceWalkingRunning" and unit == "m" and isinstance(value, (int, float)):
-            value, unit = value / 1000.0, "km"
         return [out(CUMULATIVE[metric], value, unit)]
 
     name = DIRECT.get(metric) or _snake(metric)
-    u = "breaths/min" if name == "respiratory_rate" else UNIT_FIX.get(unit, unit)
+    u = "breaths/min" if name == "respiratory_rate" else "bpm" if unit == "count/min" else unit
     return [out(name, value, u)]
 
 

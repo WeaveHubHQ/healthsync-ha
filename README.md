@@ -1,23 +1,28 @@
-# HealthSync HA
+# PocketSync for Home Assistant
 
-Home Assistant custom integration that accepts HealthKit data from the HealthSync HA iOS app via a webhook and exposes metrics as sensors.
+Formerly **HealthSync HA**.
+
+Home Assistant custom integration that receives health data from the PocketSync app over a webhook and shows each metric as a sensor. The app runs on iPhone (Apple Health) and Android (Health Connect). The integration's domain is still `healthsync_ha`, so existing entities and automations keep working.
+
+Requires Home Assistant 2024.12 or newer.
 
 ## Setup
 
-### HACS (Recommended)
+### HACS (recommended)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=WeaveHubHQ&repository=healthsync-ha)
 
-### Manual installation
 1. In HACS → Integrations → Custom repositories, add `https://github.com/WeaveHubHQ/healthsync-ha` as type **Integration**.
-2. Install the integration and choose the latest tagged release (e.g., `v0.1.3`).
-3. Restart Home Assistant.
-4. Add Integration → HealthSync HA. Copy the generated webhook URL into the iOS app.
+2. Install the integration and restart Home Assistant.
+3. Go to Settings → Devices & services → Add integration → **PocketSync**.
+4. Enter your Home Assistant address and the webhook ID it shows in the PocketSync app. You can see the ID again under **Configure**.
 
-## Payload example
-```json
-{"metric":"heart_rate","value":72,"unit":"count/min","timestamp":"2024-01-01T12:00:00Z","device":"jason-iphone"}
-```
+Treat the webhook ID like a password: anyone who has it can send data to these sensors.
+
+### Manual
+Copy `custom_components/healthsync_ha/` into the `custom_components` folder of your Home Assistant configuration, then continue from the restart in step 2.
+
+Payload format, units and statistics are described in the [integration README](custom_components/healthsync_ha/README.md).
 
 ## Lovelace fitness cards (optional)
 - Pair this integration with the Fitness Cards bundle for Apple Health-style dashboards: https://github.com/WeaveHubHQ/healthsync-ha-cards

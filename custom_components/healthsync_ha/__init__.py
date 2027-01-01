@@ -1,51 +1,35 @@
-"""Set up the Apple HealthKit Bridge integration."""
+"""PocketSync (formerly HealthSync HA): health data from iPhone and Android."""
 
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, PLATFORMS, CONF_WEBHOOK_ID, DEFAULT_OPTIONS_METRIC
+from .const import CONF_WEBHOOK_ID, DEFAULT_OPTIONS_METRIC, PLATFORMS
 from .webhook import AppleHealthManager
 
-
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Set up via YAML is not supported."""
-    return True
+type PocketSyncConfigEntry = ConfigEntry[AppleHealthManager]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Apple HealthKit Bridge from a config entry."""
-    manager = AppleHealthManager(hass, entry.entry_id, entry.options or DEFAULT_OPTIONS_METRIC)
-    manager.register(entry.data[CONF_WEBHOOK_ID])
-
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "manager": manager,
-    }
+async def async_setup_entry(hass: HomeAssistant, entry: PocketSyncConfigEntry) -> bool:
+    """Set up PocketSync from a config entry."""
+    manager = AppleHealthManager(hass, entry.entry_id, {**DEFAULT_OPTIONS_METRIC, **entry.options})
+    entry.runtime_data = manager
+    # Always the ID from setup. Older versions let the options hold another one,
+    # which was never registered.
+    entry.async_on_unload(manager.register(entry.data[CONF_WEBHOOK_ID]))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Register update listener for options changes
     entry.async_on_unload(entry.add_update_listener(async_update_options))
-
     return True
 
 
-async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Update options."""
-    # Reload the config entry to apply new options
+async def async_update_options(hass: HomeAssistant, entry: PocketSyncConfigEntry) -> None:
+    """Reload the config entry to apply new options."""
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: PocketSyncConfigEntry) -> bool:
     """Unload a config entry."""
-    manager: AppleHealthManager = hass.data[DOMAIN][entry.entry_id]["manager"]
-    manager.unregister(entry.data[CONF_WEBHOOK_ID])
-
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        unsub = hass.data[DOMAIN][entry.entry_id].get("manager_unsub")
-        if unsub:
-            unsub()
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
