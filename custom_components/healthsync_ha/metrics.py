@@ -142,7 +142,7 @@ def convert(metric: str, value: float, unit: str, options: Mapping[str, Any]) ->
         if target == "L" and unit in ("fl oz", "fl_oz", "fl oz US"):
             return value * 0.0295735, "L"
         if target == "fl_oz" and unit in ("L", "l"):
-            return value / 0.0295735, "fl oz"
+            return value / 0.0295735, "fl oz US"
         return value, unit
 
     if (preference := _unit_preference(metric)) is None:

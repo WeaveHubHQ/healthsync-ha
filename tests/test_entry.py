@@ -65,6 +65,19 @@ async def test_options_show_the_webhook_and_cannot_edit_it(hass, make):
     assert setup.number("weight") == pytest.approx(90.72, abs=0.01)
 
 
+async def test_hydration_has_one_spelling_of_fluid_ounces(hass, make):
+    """Home Assistant treats another spelling as a changed unit and stops statistics."""
+    setup = await make(METRIC_UNITS)
+    await setup.send(("hydration", 16, "fl oz US"))
+    assert setup.unit("hydration") == "L"
+    hass.config_entries.async_update_entry(setup.entry, options=US_UNITS)
+    await hass.async_block_till_done()
+    assert setup.number("hydration") == pytest.approx(16, abs=0.01)
+    restored = setup.unit("hydration")
+    await setup.send(("hydration", 8, "fl oz US", "2026-12-01T13:00:00Z"))
+    assert restored == setup.unit("hydration") == "fl oz US"
+
+
 async def test_unit_option_beats_the_unit_ha_picked_at_registration(hass, make):
     """HA stores a suggested unit when an entity is first seen and never revisits it."""
     from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM

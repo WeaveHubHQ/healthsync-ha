@@ -23,7 +23,11 @@ HealthSync HA is now **PocketSync**, for iPhone (Apple Health) and Android (Heal
   - Temperature option: `body_temperature` (was `C`), `basal_body_temperature` (was `degC` or `degF`, now `°C` or `°F`).
   - If the distance option differs from your Home Assistant unit system, `distance_walking_running` and `distance_cycling` now show the option's unit too.
 - Automations that compare one of these sensors with a fixed number need the new unit.
-- **Statistics repair:** only `basal_body_temperature` can raise Home Assistant's "unit has changed" repair, and only if something other than the app sent it in °C before (the app's own readings were always dropped). Choose to update the unit of the old statistics. `workout_distance_*`, `workout_energy_*`, `distance_walking_running` and `distance_cycling` already had statistics too, and Home Assistant converts those itself. The other sensors above had none.
+- **Statistics repair:** two sensors can raise Home Assistant's "unit has changed" repair, and only if something other than the app sends them. Choose to update the unit of the old statistics.
+  - `basal_body_temperature`, if it was sent in °C before (the app's own readings were always dropped).
+  - `hydration`, if it is sent in litres while the option is fl oz: the unit is now `fl oz US`, as the app sends it, instead of `fl oz`.
+- As before, switching the hydration option between L and fl oz raises that repair as well, because Home Assistant cannot convert this spelling of fluid ounces.
+- `workout_distance_*`, `workout_energy_*`, `distance_walking_running` and `distance_cycling` already had statistics too, and Home Assistant converts those itself. The other sensors above had none.
 - Home Assistant 2024.12 or newer is required.
 
 ### Added
