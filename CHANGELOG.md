@@ -13,7 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - Pending
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2027-01-01
 HealthSync HA is now **PocketSync**, for iPhone (Apple Health) and Android (Health Connect). The domain, entity IDs, unique IDs and webhooks are unchanged.
 
 ### Check after updating
