@@ -1,4 +1,4 @@
-"""Constants for the Apple HealthKit Bridge integration."""
+"""Constants for the PocketSync integration."""
 
 DOMAIN = "healthsync_ha"
 PLATFORMS: list[str] = ["sensor"]
@@ -39,6 +39,7 @@ DEFAULT_METRIC_UNITS = {
     "blood_pressure_systolic": "mmHg",
     "blood_pressure_diastolic": "mmHg",
 }
+
 
 # Dispatcher signal builders.
 def signal_new_metric(entry_id: str) -> str:

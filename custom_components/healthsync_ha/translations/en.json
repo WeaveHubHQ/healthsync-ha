@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect PocketSync",
+        "description": "Receive health data from the PocketSync app (formerly HealthSync HA) for iPhone and Android. Home Assistant creates a webhook ID for the app in the next step.",
+        "data": {
+          "name": "Name",
+          "device_id": "Device ID"
+        },
+        "data_description": {
+          "name": "Used to name the device and its sensors, for example Health.",
+          "device_id": "Optional note to tell several phones apart. Not used by the integration."
+        }
+      }
+    },
+    "create_entry": {
+      "default": "In the PocketSync app, open the Home Assistant connection and enter your Home Assistant address and this webhook ID:\n\n`{webhook_id}`\n\nFull webhook URL: `{webhook_url}`\n\nTreat the webhook ID like a password. You can see it again under **Configure**."
+    },
+    "abort": {
+      "already_configured": "This webhook is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "PocketSync options",
+        "description": "Webhook ID for the app: `{webhook_id}`\n\nFull webhook URL: `{webhook_url}`\n\nThe webhook ID cannot be changed. Choose the units your sensors use:",
+        "data": {
+          "weight_unit": "Weight",
+          "distance_unit": "Distance",
+          "temperature_unit": "Temperature",
+          "energy_unit": "Energy",
+          "hydration_unit": "Hydration"
+        },
+        "data_description": {
+          "distance_unit": "Swimming distance and elevation always stay in metres."
+        }
+      }
+    }
+  }
+}

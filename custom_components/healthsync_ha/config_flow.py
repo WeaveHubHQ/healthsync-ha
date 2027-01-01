@@ -1,40 +1,66 @@
-"""Config flow for Apple HealthKit Bridge."""
+"""Config flow for PocketSync."""
 
 from __future__ import annotations
 
 import voluptuous as vol
-
 from homeassistant import config_entries
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.components.webhook import (
+    async_generate_id,
+    async_generate_path,
+    async_generate_url,
+)
+from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
-from homeassistant.components.webhook import async_generate_id
+from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 from .const import (
     CONF_DEVICE_ID,
-    CONF_NAME,
-    CONF_WEBHOOK_ID,
-    DOMAIN,
-    CONF_WEIGHT_UNIT,
     CONF_DISTANCE_UNIT,
-    CONF_TEMPERATURE_UNIT,
     CONF_ENERGY_UNIT,
     CONF_HYDRATION_UNIT,
+    CONF_NAME,
+    CONF_TEMPERATURE_UNIT,
+    CONF_WEBHOOK_ID,
+    CONF_WEIGHT_UNIT,
     DEFAULT_OPTIONS_METRIC,
+    DOMAIN,
 )
+
+UNIT_CHOICES = {
+    CONF_WEIGHT_UNIT: ["lb", "kg"],
+    CONF_DISTANCE_UNIT: ["mi", "km"],
+    CONF_TEMPERATURE_UNIT: ["degF", "degC"],
+    CONF_ENERGY_UNIT: ["kcal", "kJ"],
+    CONF_HYDRATION_UNIT: ["fl_oz", "L"],
+}
+
+
+def _webhook_placeholders(hass: HomeAssistant, webhook_id: str) -> dict[str, str]:
+    """Return the webhook ID and URL for a form's description."""
+    try:
+        url = async_generate_url(hass, webhook_id)
+    except NoURLAvailableError:
+        url = async_generate_path(webhook_id)
+    return {"webhook_id": webhook_id, "webhook_url": url}
 
 
 class AppleHealthKitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Apple HealthKit Bridge."""
+    """Handle a config flow for PocketSync."""
 
     VERSION = 1
 
     @staticmethod
-    def async_get_options_flow(config_entry):
-        return AppleHealthKitOptionsFlowHandler(config_entry)
-    async def async_step_user(self, user_input: dict | None = None) -> FlowResult:
+    @callback
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> AppleHealthKitOptionsFlowHandler:
+        """Return the options flow."""
+        return AppleHealthKitOptionsFlowHandler()
+
+    async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Handle the initial step."""
-        errors: dict[str, str] = {}
         if user_input is not None:
             name = user_input[CONF_NAME].strip()
             device_id = user_input.get(CONF_DEVICE_ID) or ""
@@ -49,6 +75,7 @@ class AppleHealthKitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_WEBHOOK_ID: webhook_id,
                 },
                 options=self._initial_options(),
+                description_placeholders=_webhook_placeholders(self.hass, webhook_id),
             )
 
         schema = vol.Schema(
@@ -60,10 +87,6 @@ class AppleHealthKitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="user",
             data_schema=schema,
-            errors=errors,
-            description_placeholders={
-                "hint": "Home Assistant will generate a webhook ID and URL."
-            },
         )
 
     def _initial_options(self) -> dict:
@@ -89,44 +112,21 @@ class AppleHealthKitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class AppleHealthKitOptionsFlowHandler(config_entries.OptionsFlow):
     """Handle options for unit preferences."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._config_entry = config_entry
-
-    async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
+    async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Manage the options."""
-        opts = {**DEFAULT_OPTIONS_METRIC, **self._config_entry.options}
-
         if user_input is not None:
-            # Preserve webhook id even if user edits it in options (not recommended).
-            merged = {**opts, **user_input}
-            if CONF_WEBHOOK_ID not in merged and CONF_WEBHOOK_ID in self._config_entry.data:
-                merged[CONF_WEBHOOK_ID] = self._config_entry.data[CONF_WEBHOOK_ID]
-            return self.async_create_entry(title="", data=merged)
-        webhook_default = (
-            self._config_entry.data.get(CONF_WEBHOOK_ID)
-            or opts.get(CONF_WEBHOOK_ID)
-            or ""
-        )
+            return self.async_create_entry(title="", data=user_input)
+
+        opts = {**DEFAULT_OPTIONS_METRIC, **self.config_entry.options}
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(CONF_WEBHOOK_ID, default=webhook_default): cv.string,
-                    vol.Required(CONF_WEIGHT_UNIT, default=opts[CONF_WEIGHT_UNIT]): vol.In(
-                        ["lb", "kg"]
-                    ),
-                    vol.Required(
-                        CONF_DISTANCE_UNIT, default=opts[CONF_DISTANCE_UNIT]
-                    ): vol.In(["mi", "km"]),
-                    vol.Required(
-                        CONF_TEMPERATURE_UNIT, default=opts[CONF_TEMPERATURE_UNIT]
-                    ): vol.In(["degF", "degC"]),
-                    vol.Required(CONF_ENERGY_UNIT, default=opts[CONF_ENERGY_UNIT]): vol.In(
-                        ["kcal", "kJ"]
-                    ),
-                    vol.Required(
-                        CONF_HYDRATION_UNIT, default=opts[CONF_HYDRATION_UNIT]
-                    ): vol.In(["fl_oz", "L"]),
+                    vol.Required(option, default=opts[option]): vol.In(units)
+                    for option, units in UNIT_CHOICES.items()
                 }
+            ),
+            description_placeholders=_webhook_placeholders(
+                self.hass, self.config_entry.data[CONF_WEBHOOK_ID]
             ),
         )
